@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { supabase, isConfigured } from "./supabase";
+import RideMap from "./RideMap.jsx";
 import { ShoppingBag, Store, ShieldCheck, LogIn, LogOut, Plus, Search, MapPin, Package, ClipboardList, Check, X, RefreshCw, Menu } from "lucide-react";
 
 const money = n => `${Number(n || 0).toLocaleString("ar-EG")} ج.م`;
@@ -30,10 +31,12 @@ export default function App() {
   const [courierApps,setCourierApps] = useState([]);
   const [couriers,setCouriers] = useState([]);
   const [courierForm,setCourierForm] = useState({phone:"",vehicle:"دراجة"});
-  const [rideForm,setrideForm.vehicle_type] = useState({vehicle_type:"tuk_tuk",pickup_address:"موقعي الحالي",destination_address:"",pickup_lat:null,pickup_lng:null,destination_lat:null,destination_lng:null});
+  const [rideForm,setRideForm] = useState({vehicle_type:"tuk_tuk",pickup_address:"موقعي الحالي",destination_address:"",pickup_lat:null,pickup_lng:null,destination_lat:null,destination_lng:null});
   const [ridePricing,setRidePricing] = useState({tuk_tuk_per_km:"",motorcycle_per_km:"",tuk_tuk_minimum:"",motorcycle_minimum:""});
   const [rideQuote,setRideQuote] = useState(null);
   const [myRides,setMyRides] = useState([]);
+  const [courierRides,setCourierRides] = useState([]);
+  const [ridePickMode,setRidePickMode] = useState("pickup");
 
 
   const say = msg => { setNotice(msg); window.setTimeout(()=>setNotice(""),4500); };
@@ -75,6 +78,16 @@ export default function App() {
     loadPublicData();
   }, [profile]);
 
+  useEffect(() => {
+    if (!session?.user?.id || !profile) return;
+    const channel=supabase.channel("ride-updates-"+session.user.id)
+      .on("postgres_changes",{event:"*",schema:"public",table:"rides"},()=>{
+        if(profile.role==="customer"||profile.role==="admin") loadMyRides();
+        if(profile.role==="courier") loadCourierRides();
+      }).subscribe();
+    return ()=>{supabase.removeChannel(channel)};
+  },[session?.user?.id,profile?.role]);
+
   async function loadProfile() {
     const {data,error} = await supabase.from("profiles").select("*").eq("id",session.user.id).maybeSingle();
     if (error) say(error.message);
@@ -107,7 +120,7 @@ export default function App() {
       }
     }
     if (profile?.role === "customer") loadCustomerOrders();
-    if (profile?.role === "courier") loadCourierOrders();
+    if (profile?.role === "courier") { loadCourierOrders(); loadCourierRides(); }
     if (profile?.role === "admin") loadAllOrders();
   }
 
@@ -154,7 +167,26 @@ export default function App() {
   }
   async function loadMyRides(){
     const {data,error}=await supabase.from("rides").select("*").order("created_at",{ascending:false});
-    if(!error)setMyRides(data||[]);
+    if(!error)setMyRides(data||[]); else say(error.message);
+  }
+  async function loadCourierRides(){
+    const {data,error}=await supabase.from("rides").select("*").order("created_at",{ascending:false});
+    if(!error)setCourierRides(data||[]); else say(error.message);
+  }
+  async function acceptRide(rideId){
+    const {data,error}=await supabase.rpc("accept_ride_request",{p_ride_id:rideId});
+    if(error){say(error.message);return;}
+    say("تم قبول المشوار وربط العميل بك"); loadCourierRides();
+  }
+  async function updateRideStatus(rideId,status){
+    const {error}=await supabase.from("rides").update({status}).eq("id",rideId).eq("courier_id",session.user.id);
+    if(error)say(error.message);else{say("تم تحديث حالة المشوار");loadCourierRides();}
+  }
+  function pickRidePoint(mode,latlng){
+    const lat=latlng.lat,lng=latlng.lng;
+    if(mode==="pickup")setRideForm(v=>({...v,pickup_lat:lat,pickup_lng:lng,pickup_address:`نقطة على الخريطة (${lat.toFixed(5)}, ${lng.toFixed(5)})`}));
+    else setRideForm(v=>({...v,destination_lat:lat,destination_lng:lng,destination_address:`نقطة على الخريطة (${lat.toFixed(5)}, ${lng.toFixed(5)})`}));
+    setRideQuote(null);
   }
   function locatePickup(){
     if(!navigator.geolocation){say("المتصفح لا يدعم تحديد الموقع");return;}
@@ -162,16 +194,13 @@ export default function App() {
   }
   async function quoteRide(e){
     e.preventDefault();if(!session){setTab("account");say("سجّل الدخول أولًا لطلب مواصلة");return;}
-    if(rideForm.pickup_lat==null){say("حدد نقطة الركوب من زر موقعي الحالي");return;}
-    if(!rideForm.destination_address.trim()){say("اكتب عنوان الوجهة");return;}
+    if(rideForm.pickup_lat==null||rideForm.pickup_lng==null){say("حدد نقطة الركوب على الخريطة");return;}
+    if(rideForm.destination_lat==null||rideForm.destination_lng==null){say("حدد مكان النزول على الخريطة");return;}
     setBusy(true);setRideQuote(null);
     try{
-      const geo=await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=eg&q=${encodeURIComponent(rideForm.destination_address+", Beni Mazar, Egypt")}`,{headers:{"Accept-Language":"ar"}});
-      const found=await geo.json();if(!found.length)throw new Error("مش قادر أحدد الوجهة. اكتب العنوان بشكل أوضح");
-      const destination_lat=Number(found[0].lat),destination_lng=Number(found[0].lon);
-      const {data,error}=await supabase.functions.invoke("route-fare",{body:{...rideForm,destination_lat,destination_lng}});
+      const {data,error}=await supabase.functions.invoke("route-fare",{body:{...rideForm}});
       if(error)throw error; if(data?.error)throw new Error(data.error);
-      setRideQuote(data);loadMyRides();say("تم حساب الأجرة حسب الطريق الفعلي");
+      setRideQuote(data);loadMyRides();say("تم حساب أجرة الطريق وإنشاء طلبك، وسيظهر للمندوبين المتاحين");
     }catch(err){say(err.message||"تعذر حساب الأجرة");}finally{setBusy(false);}
   }
   async function saveRidePricing(e){
@@ -364,20 +393,23 @@ export default function App() {
 
       {tab==="dashboard" && <section><PanelTitle title="لوحة صاحب المحل" sub="إدارة منتجاتك ومتابعة الطلبات"/>{!session ? <Empty title="سجّل الدخول أولًا"/> : <OwnerDashboard stores={stores.filter(s=>s.owner_id===session.user.id)} allProducts={products} selectedStore={selectedStore} setSelectedStore={setSelectedStore} productForm={productForm} setProductForm={setProductForm} addProduct={addProduct} toggleProduct={toggleProduct} orders={orders} changeOrderStatus={changeOrderStatus} reload={loadOwnerOrders} uploadImage={(file,folder,setter,field)=>handleImageUpload(file,folder,setter,field)}/>}</section>}
 
-      {tab==="rides" && <section className="narrow"><PanelTitle title="اطلب مواصلة" sub="خدمة مستقلة للتوك توك والموتوسيكل — الأجرة حسب مسافة الطريق الفعلية"/>
-        <form className="form-card" onSubmit={quoteRide}><Field label="نوع المواصلات"><select value={rideForm.vehicle_type} onChange={e=>setRideForm({...rideForm,vehicle_type:e.target.value})}><option value="tuk_tuk">توك توك</option><option value="motorcycle">موتوسيكل</option></select></Field>
-        <Field label="نقطة الركوب"><input readOnly value={rideForm.pickup_lat==null?"لم يتم تحديد موقع الركوب":"تم تحديد موقعي الحالي ✓"}/></Field><button type="button" className="secondary" onClick={locatePickup}><MapPin size={16}/> تحديد نقطة الركوب من GPS</button>
-        <Field label="عنوان الوجهة داخل بني مزار"><input required placeholder="مثال: ميدان ... أو شارع ..." value={rideForm.destination_address} onChange={e=>setRideForm({...rideForm,destination_address:e.target.value})}/></Field>
-        <button className="primary full" disabled={busy}>{busy?"جارٍ حساب الطريق...":"احسب الأجرة حسب الطريق"}</button>
-        </form>{rideQuote&&<div className="form-card ride-quote"><h3>تفاصيل المشوار</h3><p>المسافة الفعلية على الطريق: <b>{rideQuote.distance_km} كم</b></p><p>الأجرة: <b>{money(rideQuote.fare)}</b></p><p className="hint">السعر محسوب وفق تعريفة الإدارة والحد الأدنى المحدد. تم إنشاء طلب المشوار.</p></div>}
-        <div className="admin-block"><h3>مشاويري</h3>{myRides.length?myRides.map(r=><div className="admin-store" key={r.id}><div><b>{r.vehicle_type==="tuk_tuk"?"توك توك":"موتوسيكل"} — {money(r.fare)}</b><small>{r.pickup_address} ← {r.destination_address} • {r.route_distance_km} كم</small><span className="status">{r.status}</span></div></div>):<Empty title="لا توجد مشاوير بعد"/>}</div>
+      {tab==="rides" && <section className="narrow"><PanelTitle title="اطلب مواصلة" sub="حدد الركوب والنزول على الخريطة واعرف الأجرة قبل تأكيد المشوار"/>
+        <form className="form-card" onSubmit={quoteRide}><Field label="نوع المواصلات"><select value={rideForm.vehicle_type} onChange={e=>{setRideForm({...rideForm,vehicle_type:e.target.value});setRideQuote(null)}}><option value="tuk_tuk">توك توك</option><option value="motorcycle">موتوسيكل</option></select></Field>
+        <div className="ride-mode-buttons"><button type="button" className={ridePickMode==="pickup"?"primary":"secondary"} onClick={()=>setRidePickMode("pickup")}>🚩 اختار مكان الركوب</button><button type="button" className={ridePickMode==="destination"?"primary":"secondary"} onClick={()=>setRidePickMode("destination")}>🏁 اختار مكان النزول</button></div>
+        <RideMap pickup={rideForm.pickup_lat!=null?[rideForm.pickup_lat,rideForm.pickup_lng]:null} destination={rideForm.destination_lat!=null?[rideForm.destination_lat,rideForm.destination_lng]:null} mode={ridePickMode} onPick={pickRidePoint}/>
+        <button type="button" className="secondary" onClick={locatePickup}><MapPin size={16}/> تحديد الركوب من موقعي الحالي GPS</button>
+        <p className="hint">الركوب: {rideForm.pickup_lat==null?"لم يحدد بعد":"تم تحديده ✓"} — النزول: {rideForm.destination_lat==null?"لم يحدد بعد":"تم تحديده ✓"}</p>
+        <button className="primary full" disabled={busy}>{busy?"جارٍ حساب الطريق...":"احسب السعر وأرسل طلب المواصلة"}</button>
+        </form>{rideQuote&&<div className="form-card ride-quote"><h3>تفاصيل المشوار</h3><p>المسافة الفعلية على الطريق: <b>{rideQuote.distance_km} كم</b></p><p>الأجرة: <b>{money(rideQuote.fare)}</b></p><p className="hint">تم إرسال طلبك للمندوبين المتاحين. سيظهر لك اسم المندوب بعد قبوله.</p></div>}
+        <div className="admin-block"><h3>مشاويري</h3>{myRides.length?myRides.map(r=><div className="admin-store" key={r.id}><div><b>{r.vehicle_type==="tuk_tuk"?"توك توك":"موتوسيكل"} — {money(r.fare)}</b><small>{r.pickup_address} ← {r.destination_address} • {r.route_distance_km} كم</small><span className="status">{({new:"بانتظار مندوب",accepted:"قبله المندوب",on_the_way:"المندوب في الطريق",completed:"اكتمل المشوار",cancelled:"ملغي"})[r.status]||r.status}</span>{r.courier_id&&<LiveCourierMap courierId={r.courier_id}/>}</div></div>):<Empty title="لا توجد مشاوير بعد"/>}</div>
       </section>}
 
       {tab==="cart" && <section className="narrow"><PanelTitle title="سلة المشتريات" sub="راجع طلبك قبل التأكيد"/>{cart.length===0?<Empty icon="🛍️" title="السلة فاضية" text="اختار منتجات من المحلات وارجع هنا." action={()=>setTab("home")} actionText="تصفح المحلات"/>:<><div className="cart-list">{cart.map(x=><div className="cart-row" key={x.id}><div><b>{x.name}</b><small>{money(x.price)} / {x.unit}</small></div><div className="qty"><button onClick={()=>updateQty(x.id,-1)}>−</button><b>{x.quantity}</b><button onClick={()=>updateQty(x.id,1)}>+</button></div><strong>{money(x.price*x.quantity)}</strong></div>)}</div><div className="total-line"><span>الإجمالي</span><b>{money(cartTotal)}</b></div><form className="form-card" onSubmit={placeOrder}><h3>بيانات التوصيل</h3><Field label="رقم الهاتف"><input required value={checkout.phone} onChange={e=>setCheckout({...checkout,phone:e.target.value})}/></Field><Field label="عنوان التوصيل بالتفصيل"><textarea required value={checkout.address} onChange={e=>setCheckout({...checkout,address:e.target.value})}/></Field><button type="button" className="secondary" onClick={getCheckoutLocation}> <MapPin size={16}/> تحديد موقعي على الخريطة</button>{checkout.lat&&checkout.lng&&<p className="hint">تم تحديد موقع التوصيل بنجاح ✓</p>}<Field label="طريقة الدفع"><select value={checkout.payment_method} onChange={e=>setCheckout({...checkout,payment_method:e.target.value})}><option value="cash">الدفع نقدًا عند الاستلام</option><option value="vodafone_cash">فودافون كاش (تحويل يدوي)</option><option value="etisalat_cash">اتصالات كاش (تحويل يدوي)</option><option value="instapay">إنستاباي (تحويل يدوي)</option></select></Field><p className="hint">الدفع بالمحافظ أو إنستاباي تحويل يدوي؛ تأكد من بيانات الدفع مع المحل قبل التحويل. الدفع الإلكتروني الآلي غير مربوط حاليًا.</p><Field label="ملاحظات (اختياري)"><textarea value={checkout.notes} onChange={e=>setCheckout({...checkout,notes:e.target.value})}/></Field><button className="primary full" disabled={busy}>{busy?"جارٍ إرسال الطلب...":"تأكيد الطلب"}</button><p className="hint">الطلب الواحد حاليًا من محل واحد فقط. رسوم التوصيل تُحدد بالتنسيق مع المحل.</p></form></>}</section>}
 
       {tab==="myorders" && <section><PanelTitle title="طلباتي" sub="تابع حالة الطلبات التي أرسلتها"/><OrdersList orders={orders.filter(o=>o.customer_id===session?.user?.id)} changeOrderStatus={changeOrderStatus} owner={false} tracking/></section>}
       {tab==="courier" && <section><PanelTitle title={profile?.role==="courier"?"طلبات التوصيل":"انضم كمندوب"} sub={profile?.role==="courier"?"استقبل الطلبات المعيّنة لك وشارك موقعك أثناء التوصيل":"قدّم طلب انضمام، وستراجع الإدارة بياناتك قبل تفعيل الحساب"}/>
-        {profile?.role==="courier" ? <><CourierLocationPanel orders={orders.filter(o=>o.courier_id===session?.user?.id)} /><OrdersList orders={orders.filter(o=>o.courier_id===session?.user?.id)} changeOrderStatus={changeOrderStatus} owner={true}/></> :
+        {profile?.role==="courier" ? <><CourierLocationPanel orders={orders.filter(o=>o.courier_id===session?.user?.id)} rides={courierRides.filter(r=>r.courier_id===session?.user?.id)} /><OrdersList orders={orders.filter(o=>o.courier_id===session?.user?.id)} changeOrderStatus={changeOrderStatus} owner={true}/>
+        <div className="admin-block"><h3>طلبات المواصلة المتاحة والمُسندة</h3>{courierRides.length?courierRides.map(r=><article className="order-card ride-order" key={r.id}><b>{r.vehicle_type==="tuk_tuk"?"توك توك":"موتوسيكل"} — {money(r.fare)}</b><p>🚩 {r.pickup_address}</p><p>🏁 {r.destination_address}</p><p>المسافة: {r.route_distance_km} كم</p><span className="status">{({new:"طلب جديد",accepted:"تم القبول",on_the_way:"في الطريق",completed:"مكتمل",cancelled:"ملغي"})[r.status]||r.status}</span>{r.status==="new"&&!r.courier_id&&<button className="primary full" onClick={()=>acceptRide(r.id)}>قبول المشوار</button>}{r.courier_id===session?.user?.id&&r.status==="accepted"&&<button className="primary full" onClick={()=>updateRideStatus(r.id,"on_the_way")}>بدء المشوار</button>}{r.courier_id===session?.user?.id&&r.status==="on_the_way"&&<button className="primary full" onClick={()=>updateRideStatus(r.id,"completed")}>إنهاء المشوار</button>}</article>):<Empty title="لا توجد طلبات مواصلة متاحة"/>}</div></> :
         profile?.role==="customer" ? <form className="form-card narrow" onSubmit={applyCourier}><Field label="رقم الهاتف"><input required value={courierForm.phone} onChange={e=>setCourierForm({...courierForm,phone:e.target.value})}/></Field><Field label="وسيلة التوصيل"><select value={courierForm.vehicle} onChange={e=>setCourierForm({...courierForm,vehicle:e.target.value})}><option>دراجة</option><option>سيارة</option><option>مشاة</option></select></Field><button className="primary full">إرسال طلب الانضمام</button></form> : <div className="hint-box">هذا الحساب مخصص لدور آخر. استخدم حساب عميل للتقديم كمندوب.</div>}
       </section>}
 
@@ -390,25 +422,32 @@ export default function App() {
 
 function LiveCourierMap({courierId}){
   const [pos,setPos]=useState(null);
+  const [courier,setCourier]=useState(null);
   useEffect(()=>{
     let alive=true;
-    const load=async()=>{const {data}=await supabase.from("courier_locations").select("latitude,longitude,updated_at").eq("courier_id",courierId).maybeSingle();if(alive&&data)setPos(data)};
+    const load=async()=>{
+      const [{data:location},{data:person}]=await Promise.all([
+        supabase.from("courier_locations").select("latitude,longitude,updated_at").eq("courier_id",courierId).maybeSingle(),
+        supabase.from("profiles").select("full_name,phone").eq("id",courierId).maybeSingle()
+      ]);
+      if(alive&&location)setPos(location); if(alive&&person)setCourier(person);
+    };
     load();
     const channel=supabase.channel("courier-live-"+courierId).on("postgres_changes",{event:"*",schema:"public",table:"courier_locations",filter:"courier_id=eq."+courierId},payload=>{if(alive&&payload.new)setPos(payload.new)}).subscribe();
     return ()=>{alive=false;supabase.removeChannel(channel)};
   },[courierId]);
   if(!pos)return <div className="hint-box">موقع المندوب سيظهر هنا عندما يبدأ مشاركة GPS أثناء التوصيل.</div>;
   const mapUrl=`https://www.google.com/maps?q=${pos.latitude},${pos.longitude}`;
-  return <div className="gps-card"><b><MapPin size={16}/> موقع المندوب مباشر</b><small>آخر تحديث: {new Date(pos.updated_at).toLocaleTimeString("ar-EG")}</small><a href={mapUrl} target="_blank" rel="noreferrer">افتح موقع المندوب على الخريطة ←</a></div>;
+  return <div className="gps-card"><b><MapPin size={16}/> المندوب المرتبط بالمشوار</b>{courier?.full_name&&<p>الاسم: {courier.full_name}</p>}{courier?.phone&&<p>الهاتف: <a href={`tel:${courier.phone}`}>{courier.phone}</a></p>}<small>آخر تحديث للموقع: {new Date(pos.updated_at).toLocaleTimeString("ar-EG")}</small><a href={mapUrl} target="_blank" rel="noreferrer">افتح موقع المندوب على الخريطة ←</a></div>;
 }
-function CourierLocationPanel({orders}){
+function CourierLocationPanel({orders,rides=[]}){
   const [sharing,setSharing]=useState(false),[message,setMessage]=useState("فعّل مشاركة الموقع بعد بدء التوصيل");
   const watchRef=React.useRef(null);
-  const active=orders.some(o=>o.status==="on_the_way");
+  const active=orders.some(o=>o.status==="on_the_way")||rides.some(r=>r.status==="on_the_way");
   const stop=async()=>{if(watchRef.current!==null)navigator.geolocation.clearWatch(watchRef.current);watchRef.current=null;setSharing(false);const u=await supabase.auth.getUser();if(u.data.user)await supabase.from("courier_locations").delete().eq("courier_id",u.data.user.id);setMessage("تم إيقاف مشاركة الموقع");};
   const start=()=>{
     if(!navigator.geolocation){setMessage("المتصفح لا يدعم تحديد الموقع");return}
-    if(!active){setMessage("لازم يكون عندك طلب حالته في الطريق أولًا");return}
+    if(!active){setMessage("لازم يكون عندك طلب شراء أو مشوار مواصلة في الطريق أولًا");return}
     setMessage("في انتظار إذن الموقع...");
     watchRef.current=navigator.geolocation.watchPosition(async p=>{
       const {error}=await supabase.from("courier_locations").upsert({courier_id:(await supabase.auth.getUser()).data.user.id,latitude:p.coords.latitude,longitude:p.coords.longitude,updated_at:new Date().toISOString()});
