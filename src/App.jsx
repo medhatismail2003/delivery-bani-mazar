@@ -30,7 +30,7 @@ export default function App() {
   const [courierApps,setCourierApps] = useState([]);
   const [couriers,setCouriers] = useState([]);
   const [courierForm,setCourierForm] = useState({phone:"",vehicle:"دراجة"});
-  const [rideForm,setRideForm] = useState({vehicle_type:"tuk_tuk",pickup_address:"موقعي الحالي",destination_address:"",pickup_lat:null,pickup_lng:null,destination_lat:null,destination_lng:null});
+  const [rideForm,setrideForm.vehicle_type] = useState({vehicle_type:"tuk_tuk",pickup_address:"موقعي الحالي",destination_address:"",pickup_lat:null,pickup_lng:null,destination_lat:null,destination_lng:null});
   const [ridePricing,setRidePricing] = useState({tuk_tuk_per_km:"",motorcycle_per_km:"",tuk_tuk_minimum:"",motorcycle_minimum:""});
   const [rideQuote,setRideQuote] = useState(null);
   const [myRides,setMyRides] = useState([]);
