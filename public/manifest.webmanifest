@@ -1,0 +1,12 @@
+{
+  "name": "دليفري بني مزار",
+  "short_name": "دليفري بني مزار",
+  "description": "اطلب من محلات بني مزار",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f5f7f7",
+  "theme_color": "#0f766e",
+  "lang": "ar",
+  "dir": "rtl",
+  "icons": []
+}
