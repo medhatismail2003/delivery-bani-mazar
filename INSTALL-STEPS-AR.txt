@@ -1,0 +1,37 @@
+خطوات تركيب تحديث دليفري بني مزار
+
+مهم: لا تحذف قاعدة بياناتك ولا تشغّل schema.sql على المشروع الحالي.
+
+أولًا: قاعدة البيانات (Supabase)
+1) افتح مشروع Supabase ثم SQL Editor.
+2) نفّذ supabase/gps-role-step.sql وحده، وانتظر نجاحه.
+3) افتح New query ونفّذ supabase/gps-migration.sql.
+4) افتح New query ونفّذ supabase/ride-service-migration.sql.
+5) افتح New query ونفّذ supabase/ride-map-courier-migration.sql.
+6) افتح New query ونفّذ supabase/pricing-10-percent.sql.
+7) افتح New query ونفّذ supabase/COMPLETE-UPDATE.sql.
+
+لا تنفّذ zone-pricing-migration.sql أو delivery-bani-mazar-all-zones.sql مرة ثانية منفصلين؛ هما داخل COMPLETE-UPDATE.sql.
+
+ثانيًا: نشر الموقع
+1) فك ضغط الملف على جهازك.
+2) ارفع محتويات المجلد إلى مستودع GitHub الحالي مع الحفاظ على إعدادات البيئة الموجودة في Vercel.
+3) تأكد من وجود VITE_SUPABASE_URL و VITE_SUPABASE_ANON_KEY في Vercel.
+4) أعد Deploy.
+
+ثالثًا: خدمة المواصلة
+انشر المجلد supabase/functions/route-fare كـ Supabase Edge Function باسم route-fare.
+
+رابعًا: بعد التحديث
+1) ادخل بحساب الإدارة.
+2) راجع طلبات المحلات والمندوبين ووافق على المناسب.
+3) افتح إدارة المناطق والأسعار وحدد سعر توصيل لكل منطقة.
+4) حدد سعر كل مسار مواصلة حسب منطقة الركوب ومنطقة الوصول ونوع المركبة.
+5) لا تفتح الطلبات في أي منطقة قبل تحديد سعرها.
+
+ملاحظات:
+- الملف لا يضع أسعارًا افتراضية حتى لا يفرض أسعارًا غير مناسبة.
+- الإشعارات داخل الموقع، أما إشعارات الهاتف بعد إغلاق الموقع فتحتاج إعداد Web Push منفصل.
+- الدفع بالمحافظ وإنستاباي تحويل يدوي وليس خصمًا إلكترونيًا آليًا.
+- لم يتم تشغيل SQL على حسابك أو النشر إلى GitHub/Vercel من هنا.
+- إذا ظهر خطأ في SQL، توقف عنده وأرسل صورة الخطأ قبل تشغيل الملف التالي.
