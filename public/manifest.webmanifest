@@ -5,8 +5,8 @@
   "start_url": "/",
   "display": "standalone",
   "background_color": "#f5f7f7",
-  "theme_color": "#0f766e",
+  "theme_color": "#b51220",
   "lang": "ar",
   "dir": "rtl",
-  "icons": []
+  "icons": [{"src":"/logo-delivery.png","sizes":"1024x1024","type":"image/png","purpose":"any maskable"}]
 }
