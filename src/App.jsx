@@ -92,18 +92,26 @@ export default function App() {
     const channel=supabase.channel("notifications-"+session.user.id)
       .on("postgres_changes",{event:"INSERT",schema:"public",table:"user_notifications",filter:"user_id=eq."+session.user.id},payload=>{
         if(payload.new) setNotifications(prev=>[payload.new,...prev]);
-        if(profile.role==="owner") loadOwnerOrders();
+        if(profile.role==="owner") { loadOwnerOrders(); loadMyRides(); }
         if(profile.role==="courier") { loadCourierOrders(); loadCourierRides(); }
-        if(profile.role==="customer") { loadCustomerOrders(); loadMyRides(); }
+        if(profile.role==="customer") loadCustomerOrders();
+        if(profile.role==="owner" || profile.role==="admin") loadMyRides();
       }).subscribe();
     return ()=>{supabase.removeChannel(channel)};
   },[session?.user?.id,profile?.role]);
 
   useEffect(() => {
+    if (profile?.role !== "courier") return;
+    loadCourierRides();
+    const poll = window.setInterval(() => loadCourierRides(), 5000);
+    return () => window.clearInterval(poll);
+  }, [session?.user?.id, profile?.role]);
+
+  useEffect(() => {
     if (!session?.user?.id || !profile) return;
     const channel=supabase.channel("ride-updates-"+session.user.id)
       .on("postgres_changes",{event:"*",schema:"public",table:"rides"},()=>{
-        if(profile.role==="customer"||profile.role==="admin") loadMyRides();
+        if(profile.role!=="courier") loadMyRides();
         if(profile.role==="courier") loadCourierRides();
       }).subscribe();
     return ()=>{supabase.removeChannel(channel)};
@@ -146,7 +154,7 @@ export default function App() {
     if (se || pe) say((se || pe).message);
     setStores(s || []); setProducts(p || []);
     if (profile?.role === "admin") { loadAdmin(); loadCourierApps(); loadCouriers(); loadZones(); }
-    if (profile?.role === "customer" || profile?.role === "admin") loadMyRides();
+    if (profile?.role) loadMyRides();
     if (profile?.role === "owner") {
       loadOwnerOrders();
       const ownedIds = (s || []).filter(x => x.owner_id === session?.user?.id).map(x => x.id);
@@ -158,6 +166,7 @@ export default function App() {
     }
     if (profile?.role === "customer") loadCustomerOrders();
     if (profile?.role === "courier") { loadCourierOrders(); loadCourierRides(); }
+    if (profile?.role === "owner") loadMyRides();
     if (profile?.role === "admin") loadAllOrders();
   }
 
@@ -261,6 +270,7 @@ export default function App() {
     if(!error)setMyRides(data||[]); else say(error.message);
   }
   async function loadCourierRides(){
+    await supabase.rpc("claim_next_ride_offer");
     const {data,error}=await supabase.from("rides").select("*").order("created_at",{ascending:false});
     if(!error)setCourierRides(data||[]); else say(error.message);
   }
@@ -292,19 +302,7 @@ export default function App() {
       }});
       if(error)throw error; if(data?.error)throw new Error(data.error);
       setRideQuote(data);loadMyRides();say("تم إنشاء طلب المواصلة بالسعر الثابت");
-    }catch(err){
-      let message=err?.message||"تعذر إنشاء طلب المواصلة";
-      // Supabase FunctionsHttpError often hides the JSON response behind a generic
-      // "non-2xx status code" message; show the Edge Function's actual reason.
-      try{
-        const response=err?.context;
-        if(response && typeof response.clone==="function"){
-          const payload=await response.clone().json();
-          if(payload?.error) message=payload.error;
-        }
-      }catch(_ignored){}
-      say(message);
-    }finally{setBusy(false);}
+    }catch(err){say(err.message||"تعذر إنشاء طلب المواصلة");}finally{setBusy(false);}
   }
   async function loadAllOrders() {
     const {data,error} = await supabase.from("orders").select("*, order_items(*)").order("created_at",{ascending:false});
@@ -463,7 +461,7 @@ export default function App() {
     <nav className="nav">
       <button className={tab==="home"?"active":""} onClick={()=>{setTab("home");setSelectedStore(null)}}>الرئيسية</button>
       {(!session || profile?.role==="owner") && <button className={tab==="register"?"active":""} onClick={()=>setTab("register")}>سجّل محلك</button>}
-      <button className={tab==="rides"?"active":""} onClick={()=>setTab("rides")}>اطلب مواصلة</button>
+      {session && <button className={tab==="rides"?"active":""} onClick={()=>setTab("rides")}>اطلب مواصلة</button>}
       {session && <button className={tab==="dashboard"?"active":""} onClick={()=>setTab("dashboard")}>لوحة المحل</button>}
       {session && <button className={tab==="myorders"?"active":""} onClick={()=>setTab("myorders")}>طلباتي</button>}
       {session && <button className={tab==="notifications"?"active":""} onClick={()=>setTab("notifications")}>الإشعارات {notifications.some(n=>!n.is_read)?`(${notifications.filter(n=>!n.is_read).length})`:""}</button>}
@@ -532,7 +530,7 @@ export default function App() {
       {tab==="courier" && <section><PanelTitle title={profile?.role==="courier"?"طلبات التوصيل":"انضم كمندوب"} sub={profile?.role==="courier"?"استقبل الطلبات المعيّنة لك وشارك موقعك أثناء التوصيل":"قدّم طلب انضمام، وستراجع الإدارة بياناتك قبل تفعيل الحساب"}/>
         {profile?.role==="courier" ? <><CourierLocationPanel orders={orders.filter(o=>o.courier_id===session?.user?.id)} rides={courierRides.filter(r=>r.courier_id===session?.user?.id)} /><CourierOrderBoard orders={orders} accept={acceptDeliveryOrder} start={startDeliveryOrder} finish={finishDeliveryOrder}/>
         <div className="admin-block"><h3>طلبات المواصلة المتاحة والمُسندة</h3>{courierRides.length?courierRides.map(r=><article className="order-card ride-order" key={r.id}><b>{r.vehicle_type==="tuk_tuk"?"توك توك":"موتوسيكل"} — {money(r.fare)}</b><p>🚩 {r.pickup_address}</p><p>🏁 {r.destination_address}</p>{Number(r.route_distance_km)>0&&<p>المسافة: {r.route_distance_km} كم</p>}<span className="status">{({new:"طلب جديد",accepted:"تم القبول",on_the_way:"في الطريق",completed:"مكتمل",cancelled:"ملغي"})[r.status]||r.status}</span>{r.status==="new"&&!r.courier_id&&<button className="primary full" onClick={()=>acceptRide(r.id)}>قبول المشوار</button>}{r.courier_id===session?.user?.id&&r.status==="accepted"&&<button className="primary full" onClick={()=>updateRideStatus(r.id,"on_the_way")}>بدء المشوار</button>}{r.courier_id===session?.user?.id&&r.status==="on_the_way"&&<button className="primary full" onClick={()=>updateRideStatus(r.id,"completed")}>إنهاء المشوار</button>}</article>):<Empty title="لا توجد طلبات مواصلة متاحة"/>}</div></> :
-        profile?.role==="customer" ? <form className="form-card narrow" onSubmit={applyCourier}><Field label="رقم الهاتف"><input required value={courierForm.phone} onChange={e=>setCourierForm({...courierForm,phone:e.target.value})}/></Field><Field label="وسيلة التوصيل"><select value={courierForm.vehicle} onChange={e=>setCourierForm({...courierForm,vehicle:e.target.value})}><option>دراجة</option><option>سيارة</option><option>مشاة</option></select></Field><button className="primary full">إرسال طلب الانضمام</button></form> : <div className="hint-box">هذا الحساب مخصص لدور آخر. استخدم حساب عميل للتقديم كمندوب.</div>}
+        (profile?.role==="customer" || profile?.role==="owner") ? <form className="form-card narrow" onSubmit={applyCourier}><Field label="رقم الهاتف"><input required value={courierForm.phone} onChange={e=>setCourierForm({...courierForm,phone:e.target.value})}/></Field><Field label="وسيلة التوصيل"><select value={courierForm.vehicle} onChange={e=>setCourierForm({...courierForm,vehicle:e.target.value})}><option>دراجة</option><option>سيارة</option><option>مشاة</option></select></Field><button className="primary full">إرسال طلب الانضمام</button></form> : <div className="hint-box">يمكنك استخدام خدمة المواصلة من حسابك الحالي، وطلب الانضمام كمندوب متاح للمشتري وصاحب المحل.</div>}
       </section>}
 
       {tab==="admin" && <section><PanelTitle title="لوحة إدارة المنصة" sub="مراجعة المحلات ومتابعة الطلبات"/><div className="stats-grid"><div className="stat-card"><b>{adminStores.length}</b><small>المحلات</small></div><div className="stat-card"><b>{couriers.length}</b><small>المندوبون المعتمدون</small></div><div className="stat-card"><b>{orders.length}</b><small>كل الطلبات</small></div><div className="stat-card"><b>{money(orders.filter(o=>o.status==="delivered").reduce((a,o)=>a+Number(o.delivery_fee||0),0))}</b><small>رسوم توصيل الطلبات المكتملة</small></div></div><div className="admin-block"><h3>نسبة المنصة</h3><form className="form-card" onSubmit={saveCommission}><Field label="نسبة المنصة من سعر المنتج (%)"><input type="number" min="0" max="100" step="0.5" value={commissionInput} onChange={e=>setCommissionInput(e.target.value)}/></Field><p className="hint">عند حفظ النسبة الجديدة يعاد حساب سعر جميع المنتجات تلقائيًا بناءً على السعر الأصلي.</p><button className="primary">حفظ النسبة وتحديث الأسعار</button></form></div><div className="admin-block"><h3>طلبات تسجيل المحلات</h3>{adminStores.length?adminStores.map(s=><div className="admin-store" key={s.id}><div><b>{s.name}</b><small>{s.category} • {s.address} • {s.phone}</small><span className={`status ${s.status}`}>{s.status==="pending"?"قيد المراجعة":s.status==="approved"?"معتمد":"مرفوض"}</span></div>{s.status==="pending"&&<div className="actions"><button className="approve" onClick={()=>reviewStore(s.id,"approved")}><Check size={16}/> موافقة</button><button className="reject" onClick={()=>reviewStore(s.id,"rejected")}><X size={16}/> رفض</button></div>}</div>):<Empty title="لا توجد محلات مسجلة"/>}</div><div className="admin-block"><h3>طلبات انضمام المندوبين</h3>{courierApps.length?courierApps.map(a=><div className="admin-store" key={a.id}><div><b>{a.user_id}</b><small>{a.phone} • {a.vehicle}</small><span className={`status ${a.status}`}>{a.status==="pending"?"قيد المراجعة":a.status==="approved"?"معتمد":"مرفوض"}</span></div>{a.status==="pending"&&<div className="actions"><button className="approve" onClick={()=>reviewCourier(a.id,"approved")}><Check size={16}/> اعتماد</button><button className="reject" onClick={()=>reviewCourier(a.id,"rejected")}><X size={16}/> رفض</button></div>}</div>):<Empty title="لا توجد طلبات مندوبين"/>}</div><div className="admin-block"><h3>إدارة المناطق والتسعير الثابت</h3>
@@ -548,7 +546,7 @@ export default function App() {
 <Field label="السعر الثابت بالجنيه"><input required type="number" min="0" step="0.5" value={rateForm.fixed_price} onChange={e=>setRateForm({...rateForm,fixed_price:e.target.value})}/></Field>
 <button className="primary">حفظ السعر</button></form>
 <div className="admin-block"><h4>الأسعار المسجلة</h4>{zoneRates.length?zoneRates.map(r=><div className="admin-store" key={r.id}><div><b>{r.service_type==="delivery"?"توصيل منتجات":r.service_type==="tuk_tuk"?"توك توك":"موتوسيكل"} — {money(r.fixed_price)}</b><small>{r.from_zone_id?(zones.find(z=>z.id===r.from_zone_id)?.name||"منطقة الركوب")+" ← ":""}{zones.find(z=>z.id===r.to_zone_id)?.name||"منطقة الوصول"} • {r.is_active?"مفعّل":"موقوف"}</small></div>{r.is_active&&<button className="reject" onClick={()=>deleteZoneRate(r.id)}>إيقاف</button>}</div>):<Empty title="لم تضف أسعارًا بعد"/>}</div>
-</div><div className="admin-block"><h3>متابعة الطلبات (عرض فقط)</h3><OrdersList orders={orders} owner={false} tracking/></div></section>}
+</div><div className="admin-block"><h3>متابعة طلبات المواصلة</h3>{myRides.length?myRides.map(r=><article className="order-card" key={r.id}><b>{r.vehicle_type==="tuk_tuk"?"توك توك":"موتوسيكل"} — {money(r.fare)}</b><p>{r.pickup_address} ← {r.destination_address}</p><span className="status">{({new:"بانتظار مندوب",accepted:"تم القبول",on_the_way:"في الطريق",completed:"مكتمل",cancelled:"ملغي"})[r.status]||r.status}</span>{r.courier_id&&<LiveCourierMap courierId={r.courier_id}/>}</article>):<Empty title="لا توجد طلبات مواصلة"/>}</div><div className="admin-block"><h3>متابعة الطلبات (عرض فقط)</h3><OrdersList orders={orders} owner={false} tracking/></div></section>}
 
       <footer><b>دليفري بني مزار</b><span>من محلات بلدك لحد باب بيتك</span><small>© {new Date().getFullYear()} جميع الحقوق محفوظة</small></footer>
     </main>
@@ -582,23 +580,20 @@ function LiveCourierMap({courierId}){
   return <div className="gps-card"><b><MapPin size={16}/> المندوب المرتبط بالمشوار</b>{courier?.full_name&&<p>الاسم: {courier.full_name}</p>}{courier?.phone&&<p>الهاتف: <a href={`tel:${courier.phone}`}>{courier.phone}</a></p>}<small>آخر تحديث للموقع: {new Date(pos.updated_at).toLocaleTimeString("ar-EG")}</small><a href={mapUrl} target="_blank" rel="noreferrer">افتح موقع المندوب على الخريطة ←</a></div>;
 }
 function CourierLocationPanel({orders,rides=[]}){
-  const [sharing,setSharing]=useState(false),[message,setMessage]=useState("فعّل مشاركة الموقع بعد بدء التوصيل");
+  const [sharing,setSharing]=useState(false),[message,setMessage]=useState("فعّل الظهور للمشاوير حتى يحدد النظام أقرب مندوب");
   const watchRef=React.useRef(null);
-  const active=orders.some(o=>o.status==="on_the_way")||rides.some(r=>r.status==="on_the_way");
   const stop=async()=>{if(watchRef.current!==null)navigator.geolocation.clearWatch(watchRef.current);watchRef.current=null;setSharing(false);const u=await supabase.auth.getUser();if(u.data.user)await supabase.from("courier_locations").delete().eq("courier_id",u.data.user.id);setMessage("تم إيقاف مشاركة الموقع");};
   const start=()=>{
     if(!navigator.geolocation){setMessage("المتصفح لا يدعم تحديد الموقع");return}
-    if(!active){setMessage("لازم يكون عندك طلب شراء أو مشوار مواصلة في الطريق أولًا");return}
     setMessage("في انتظار إذن الموقع...");
     watchRef.current=navigator.geolocation.watchPosition(async p=>{
       const {error}=await supabase.from("courier_locations").upsert({courier_id:(await supabase.auth.getUser()).data.user.id,latitude:p.coords.latitude,longitude:p.coords.longitude,updated_at:new Date().toISOString()});
-      setMessage(error?error.message:"موقعك بيتحدث للعميل والإدارة");
+      setMessage(error?error.message:"أنت الآن ظاهر للمشاوير القريبة، وموقعك يتحدث أثناء التوفر");
       setSharing(!error);
     },err=>setMessage(err.message),{enableHighAccuracy:true,maximumAge:5000,timeout:15000});
   };
-  useEffect(()=>{if(!active&&watchRef.current!==null){navigator.geolocation.clearWatch(watchRef.current);watchRef.current=null;setSharing(false);setMessage("لا يوجد طلب في الطريق؛ مشاركة الموقع متوقفة");}},[active]);
   useEffect(()=>()=>{if(watchRef.current!==null)navigator.geolocation.clearWatch(watchRef.current)},[]);
-  return <div className="gps-card"><b><MapPin size={18}/> مشاركة موقع GPS</b><p>{message}</p><button className={sharing?"reject":"primary"} onClick={sharing?stop:start}>{sharing?"إيقاف مشاركة الموقع":"بدء مشاركة الموقع"}</button><small>الموقع لا يُشارك إلا بعد موافقتك وأثناء وجود طلب في الطريق.</small></div>;
+  return <div className="gps-card"><b><MapPin size={18}/> الظهور للمشاوير عبر GPS</b><p>{message}</p><button className={sharing?"reject":"primary"} onClick={sharing?stop:start}>{sharing?"إيقاف مشاركة الموقع":"بدء مشاركة الموقع"}</button><small>لا يظهر موقعك إلا للمساعدة في توزيع الطلبات وتتبع المشوار عند قبوله. أوقف الظهور وقتما تريد.</small></div>;
 }
 function SetupScreen(){return <div className="setup" dir="rtl"><div className="setup-card"><div className="brand-icon big"><img src="/logo-delivery.png" alt=""/></div><h1>دليفري بني مزار</h1><p>المشروع جاهز للربط بقاعدة البيانات. أكمل إعداد Supabase حسب ملف README.</p><ol><li>أنشئ مشروعًا مجانيًا على Supabase.</li><li>نفّذ ملفات التحديث بالترتيب الموضح في README داخل مجلد المشروع.</li><li>انسخ عنوان المشروع و anon key إلى ملف <code>.env</code>.</li><li>شغّل <code>npm install</code> ثم <code>npm run dev</code>.</li></ol><div className="warning">لم يتم وضع أي مفاتيح اتصال أو كلمات مرور داخل الملفات.</div></div></div>}
 function Field({label,children}){return <label className="field"><span>{label}</span>{children}</label>}
