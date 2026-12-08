@@ -292,7 +292,19 @@ export default function App() {
       }});
       if(error)throw error; if(data?.error)throw new Error(data.error);
       setRideQuote(data);loadMyRides();say("تم إنشاء طلب المواصلة بالسعر الثابت");
-    }catch(err){say(err.message||"تعذر إنشاء طلب المواصلة");}finally{setBusy(false);}
+    }catch(err){
+      let message=err?.message||"تعذر إنشاء طلب المواصلة";
+      // Supabase FunctionsHttpError often hides the JSON response behind a generic
+      // "non-2xx status code" message; show the Edge Function's actual reason.
+      try{
+        const response=err?.context;
+        if(response && typeof response.clone==="function"){
+          const payload=await response.clone().json();
+          if(payload?.error) message=payload.error;
+        }
+      }catch(_ignored){}
+      say(message);
+    }finally{setBusy(false);}
   }
   async function loadAllOrders() {
     const {data,error} = await supabase.from("orders").select("*, order_items(*)").order("created_at",{ascending:false});
