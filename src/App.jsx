@@ -580,20 +580,62 @@ function LiveCourierMap({courierId}){
   return <div className="gps-card"><b><MapPin size={16}/> المندوب المرتبط بالمشوار</b>{courier?.full_name&&<p>الاسم: {courier.full_name}</p>}{courier?.phone&&<p>الهاتف: <a href={`tel:${courier.phone}`}>{courier.phone}</a></p>}<small>آخر تحديث للموقع: {new Date(pos.updated_at).toLocaleTimeString("ar-EG")}</small><a href={mapUrl} target="_blank" rel="noreferrer">افتح موقع المندوب على الخريطة ←</a></div>;
 }
 function CourierLocationPanel({orders,rides=[]}){
-  const [sharing,setSharing]=useState(false),[message,setMessage]=useState("فعّل الظهور للمشاوير حتى يحدد النظام أقرب مندوب");
-  const watchRef=React.useRef(null);
-  const stop=async()=>{if(watchRef.current!==null)navigator.geolocation.clearWatch(watchRef.current);watchRef.current=null;setSharing(false);const u=await supabase.auth.getUser();if(u.data.user)await supabase.from("courier_locations").delete().eq("courier_id",u.data.user.id);setMessage("تم إيقاف مشاركة الموقع");};
-  const start=()=>{
-    if(!navigator.geolocation){setMessage("المتصفح لا يدعم تحديد الموقع");return}
-    setMessage("في انتظار إذن الموقع...");
-    watchRef.current=navigator.geolocation.watchPosition(async p=>{
-      const {error}=await supabase.from("courier_locations").upsert({courier_id:(await supabase.auth.getUser()).data.user.id,latitude:p.coords.latitude,longitude:p.coords.longitude,updated_at:new Date().toISOString()});
-      setMessage(error?error.message:"أنت الآن ظاهر للمشاوير القريبة، وموقعك يتحدث أثناء التوفر");
-      setSharing(!error);
-    },err=>setMessage(err.message),{enableHighAccuracy:true,maximumAge:5000,timeout:15000});
+  const [sharing,setSharing]=useState(false),[message,setMessage]=useState("أوقف الظهور حاليًا. اضغط بدء العمل لمشاركة موقعك واستقبال الطلبات.");
+  const [lastUpdate,setLastUpdate]=useState(null),[pageVisible,setPageVisible]=useState(!document.hidden);
+  const watchRef=React.useRef(null), heartbeatRef=React.useRef(null), wakeRef=React.useRef(null), lastCoordsRef=React.useRef(null), userRef=React.useRef(null), busyRef=React.useRef(false);
+  const releaseWakeLock=async()=>{try{if(wakeRef.current){await wakeRef.current.release();wakeRef.current=null;}}catch{}}
+  const stop=async(reason="تم إنهاء الظهور وإيقاف مشاركة موقعك")=>{
+    if(watchRef.current!==null)navigator.geolocation.clearWatch(watchRef.current);
+    if(heartbeatRef.current!==null)window.clearInterval(heartbeatRef.current);
+    watchRef.current=null;heartbeatRef.current=null;await releaseWakeLock();
+    setSharing(false);
+    const user=userRef.current || (await supabase.auth.getUser()).data.user;
+    if(user) await supabase.from("courier_locations").delete().eq("courier_id",user.id);
+    setMessage(reason);
   };
-  useEffect(()=>()=>{if(watchRef.current!==null)navigator.geolocation.clearWatch(watchRef.current)},[]);
-  return <div className="gps-card"><b><MapPin size={18}/> الظهور للمشاوير عبر GPS</b><p>{message}</p><button className={sharing?"reject":"primary"} onClick={sharing?stop:start}>{sharing?"إيقاف مشاركة الموقع":"بدء مشاركة الموقع"}</button><small>لا يظهر موقعك إلا للمساعدة في توزيع الطلبات وتتبع المشوار عند قبوله. أوقف الظهور وقتما تريد.</small></div>;
+  const publish=async(coords)=>{
+    if(!userRef.current || busyRef.current)return;
+    busyRef.current=true;
+    try{
+      const {error}=await supabase.from("courier_locations").upsert({courier_id:userRef.current.id,latitude:coords.latitude,longitude:coords.longitude,updated_at:new Date().toISOString()},{onConflict:"courier_id"});
+      if(error)throw error;
+      lastCoordsRef.current=coords;setLastUpdate(new Date());setSharing(true);
+      setMessage(document.hidden?"مشاركة الموقع مفعّلة، لكن الصفحة بالخلفية وقد يوقف الهاتف التحديث. ارجع للصفحة للتأكد.":"أنت متاح لاستقبال طلبات التوصيل والمواصلة. موقعك يتحدث حتى بدون وجود طلب.");
+    }catch(e){setMessage("تعذر حفظ موقعك: "+e.message);}
+    finally{busyRef.current=false;}
+  };
+  const start=async()=>{
+    if(!navigator.geolocation){setMessage("المتصفح لا يدعم تحديد الموقع.");return;}
+    if(!window.isSecureContext){setMessage("افتح الموقع من رابط HTTPS حتى يعمل GPS.");return;}
+    const {data:{user}}=await supabase.auth.getUser();
+    if(!user){setMessage("سجّل الدخول أولًا.");return;}
+    userRef.current=user;setMessage("في انتظار إذن الموقع من الهاتف...");
+    try{if(navigator.wakeLock?.request)wakeRef.current=await navigator.wakeLock.request("screen");}catch{}
+    watchRef.current=navigator.geolocation.watchPosition(async pos=>{
+      await publish({latitude:pos.coords.latitude,longitude:pos.coords.longitude});
+    },async err=>{
+      const msg=err.code===1?"إذن الموقع مرفوض. اسمح للموقع باستخدام موقع الهاتف ثم حاول مرة أخرى.":err.code===2?"الهاتف لم يتمكن من تحديد موقعك. فعّل GPS وحاول في مكان مفتوح.":"تحديد الموقع استغرق وقتًا طويلًا. تأكد من تشغيل GPS والإنترنت.";
+      await stop(msg);
+    },{enableHighAccuracy:true,maximumAge:0,timeout:20000});
+    heartbeatRef.current=window.setInterval(()=>{if(lastCoordsRef.current)publish(lastCoordsRef.current)},30000);
+    setMessage("تم تشغيل متابعة الموقع. اترك صفحة المندوب مفتوحة أثناء العمل.");
+  };
+  useEffect(()=>{
+    const onVisibility=async()=>{
+      const visible=!document.hidden;setPageVisible(visible);
+      if(visible&&sharing&&navigator.wakeLock?.request){try{wakeRef.current=await navigator.wakeLock.request("screen")}catch{}}
+      if(!visible&&sharing)setMessage("الصفحة في الخلفية. قد يوقف أندرويد تحديث GPS؛ ارجع للصفحة باستمرار واتركها مفتوحة أثناء العمل.");
+    };
+    document.addEventListener("visibilitychange",onVisibility);
+    return()=>{document.removeEventListener("visibilitychange",onVisibility);if(watchRef.current!==null)navigator.geolocation?.clearWatch(watchRef.current);if(heartbeatRef.current!==null)window.clearInterval(heartbeatRef.current);releaseWakeLock();};
+  },[sharing]);
+  return <div className="gps-card"><b><MapPin size={18}/> حالة المندوب ومشاركة GPS</b>
+    <p><strong>{sharing?"🟢 متاح للعمل":"⚪ غير متاح"}</strong></p><p>{message}</p>
+    {lastUpdate&&<small>آخر تحديث: {lastUpdate.toLocaleTimeString("ar-EG")}</small>}
+    {!pageVisible&&sharing&&<p className="warning">ارجع للصفحة؛ المتصفح لا يضمن التتبع المستمر عند إغلاقه أو عمله بالخلفية.</p>}
+    <button className={sharing?"reject":"primary"} onClick={sharing?()=>stop():start}>{sharing?"إنهاء العمل وإيقاف GPS":"بدء العمل وتشغيل GPS"}</button>
+    <small>عند بدء العمل نشارك موقعك حتى لو لم يكن لديك طلب. عند إنهاء العمل نمسح آخر موقع محفوظ. التتبع هنا يعمل ما دامت صفحة المندوب مفتوحة؛ التتبع الحقيقي بعد إغلاق الصفحة يحتاج تطبيق هاتف بخدمة موقع خلفية.</small>
+  </div>;
 }
 function SetupScreen(){return <div className="setup" dir="rtl"><div className="setup-card"><div className="brand-icon big"><img src="/logo-delivery.png" alt=""/></div><h1>دليفري بني مزار</h1><p>المشروع جاهز للربط بقاعدة البيانات. أكمل إعداد Supabase حسب ملف README.</p><ol><li>أنشئ مشروعًا مجانيًا على Supabase.</li><li>نفّذ ملفات التحديث بالترتيب الموضح في README داخل مجلد المشروع.</li><li>انسخ عنوان المشروع و anon key إلى ملف <code>.env</code>.</li><li>شغّل <code>npm install</code> ثم <code>npm run dev</code>.</li></ol><div className="warning">لم يتم وضع أي مفاتيح اتصال أو كلمات مرور داخل الملفات.</div></div></div>}
 function Field({label,children}){return <label className="field"><span>{label}</span>{children}</label>}
