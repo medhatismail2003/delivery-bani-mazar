@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { supabase, isConfigured } from "./supabase";
-import RideMap from "./RideMap.jsx";
 import { ShoppingBag, Store, ShieldCheck, LogIn, LogOut, Plus, Search, MapPin, Package, ClipboardList, Check, X, RefreshCw, Menu } from "lucide-react";
 
 const money = n => `${Number(n || 0).toLocaleString("ar-EG")} ج.م`;
@@ -26,17 +25,19 @@ export default function App() {
   const [auth,setAuth] = useState({email:"",password:"",name:"",phone:""});
   const [storeForm,setStoreForm] = useState({name:"",category:"سوبر ماركت",phone:"",address:"",description:"",logo_url:""});
   const [productForm,setProductForm] = useState({name:"",price:"",unit:"قطعة",description:"",image_url:""});
-  const [checkout,setCheckout] = useState({phone:"",address:"",notes:"",payment_method:"cash"});
+  const [checkout,setCheckout] = useState({phone:"",address:"",notes:"",payment_method:"cash",delivery_zone_id:""});
   const [adminStores,setAdminStores] = useState([]);
   const [courierApps,setCourierApps] = useState([]);
   const [couriers,setCouriers] = useState([]);
   const [courierForm,setCourierForm] = useState({phone:"",vehicle:"دراجة"});
-  const [rideForm,setRideForm] = useState({vehicle_type:"tuk_tuk",pickup_address:"موقعي الحالي",destination_address:"",pickup_lat:null,pickup_lng:null,destination_lat:null,destination_lng:null});
-  const [ridePricing,setRidePricing] = useState({tuk_tuk_per_km:"",motorcycle_per_km:"",tuk_tuk_minimum:"",motorcycle_minimum:""});
+  const [rideForm,setRideForm] = useState({vehicle_type:"tuk_tuk",pickup_zone_id:"",destination_zone_id:""});
   const [rideQuote,setRideQuote] = useState(null);
   const [myRides,setMyRides] = useState([]);
   const [courierRides,setCourierRides] = useState([]);
-  const [ridePickMode,setRidePickMode] = useState("pickup");
+  const [zones,setZones] = useState([]);
+  const [zoneRates,setZoneRates] = useState([]);
+  const [newZone,setNewZone] = useState({name:"",zone_kind:"village"});
+  const [rateForm,setRateForm] = useState({service_type:"delivery",from_zone_id:"",to_zone_id:"",fixed_price:""});
 
 
   const say = msg => { setNotice(msg); window.setTimeout(()=>setNotice(""),4500); };
@@ -95,6 +96,7 @@ export default function App() {
   }
 
   async function loadPublicData() {
+    loadZones();
     let storesQuery = supabase.from("stores").select("*").order("created_at",{ascending:false});
     if (session?.user?.id) {
       // Customers see approved stores; an owner can also see their own pending/rejected store.
@@ -108,7 +110,7 @@ export default function App() {
     ]);
     if (se || pe) say((se || pe).message);
     setStores(s || []); setProducts(p || []);
-    if (profile?.role === "admin") { loadAdmin(); loadCourierApps(); loadCouriers(); loadRidePricing(); }
+    if (profile?.role === "admin") { loadAdmin(); loadCourierApps(); loadCouriers(); loadZones(); }
     if (profile?.role === "customer" || profile?.role === "admin") loadMyRides();
     if (profile?.role === "owner") {
       loadOwnerOrders();
@@ -160,10 +162,39 @@ export default function App() {
     if (error) say(error.message);
     setOrders(data || []);
   }
-  async function loadRidePricing() {
-    const {data,error}=await supabase.from("ride_pricing").select("*").eq("id",true).maybeSingle();
-    if (error) { say("شغّل ملف إعداد خدمة المواصلات في Supabase أولًا"); return; }
-    if(data) setRidePricing({tuk_tuk_per_km:String(data.tuk_tuk_per_km),motorcycle_per_km:String(data.motorcycle_per_km),tuk_tuk_minimum:String(data.tuk_tuk_minimum),motorcycle_minimum:String(data.motorcycle_minimum)});
+  async function loadZones() {
+    const [{data:z,error:ze},{data:r,error:re}] = await Promise.all([
+      supabase.from("delivery_zones").select("*").eq("is_active",true).order("sort_order").order("name"),
+      supabase.from("zone_rates").select("*")
+    ]);
+    if (ze || re) { say((ze || re).message); return; }
+    setZones(z || []);
+    setZoneRates(r || []);
+  }
+  async function addZone(e) {
+    e.preventDefault();
+    const name = newZone.name.trim();
+    if (!name) return say("اكتب اسم المنطقة أو القرية");
+    const {error} = await supabase.from("delivery_zones").insert({name,zone_kind:newZone.zone_kind,is_active:true});
+    if (error) say(error.message);
+    else { setNewZone({name:"",zone_kind:"village"}); await loadZones(); say("تمت إضافة المنطقة"); }
+  }
+  async function saveZoneRate(e) {
+    e.preventDefault();
+    const price = Number(rateForm.fixed_price);
+    if (!rateForm.to_zone_id || !Number.isFinite(price) || price < 0) return say("اختر المنطقة واكتب سعرًا صحيحًا");
+    const fromId = rateForm.service_type === "delivery" ? null : (rateForm.from_zone_id || null);
+    if (rateForm.service_type !== "delivery" && !fromId) return say("اختر منطقة الركوب");
+    const existing = zoneRates.find(r => r.service_type===rateForm.service_type && r.to_zone_id===rateForm.to_zone_id && (r.from_zone_id||null)===fromId);
+    let result;
+    if (existing) result = await supabase.from("zone_rates").update({fixed_price:price,is_active:true,updated_at:new Date().toISOString()}).eq("id",existing.id);
+    else result = await supabase.from("zone_rates").insert({service_type:rateForm.service_type,from_zone_id:fromId,to_zone_id:rateForm.to_zone_id,fixed_price:price,is_active:true});
+    if (result.error) say(result.error.message);
+    else { setRateForm(v=>({...v,fixed_price:""})); await loadZones(); say("تم حفظ السعر الثابت"); }
+  }
+  async function deleteZoneRate(id) {
+    const {error}=await supabase.from("zone_rates").update({is_active:false}).eq("id",id);
+    if(error)say(error.message);else{await loadZones();say("تم إيقاف التسعيرة");}
   }
   async function loadMyRides(){
     const {data,error}=await supabase.from("rides").select("*").order("created_at",{ascending:false});
@@ -182,34 +213,25 @@ export default function App() {
     const {error}=await supabase.from("rides").update({status}).eq("id",rideId).eq("courier_id",session.user.id);
     if(error)say(error.message);else{say("تم تحديث حالة المشوار");loadCourierRides();}
   }
-  function pickRidePoint(mode,latlng){
-    const lat=latlng.lat,lng=latlng.lng;
-    if(mode==="pickup")setRideForm(v=>({...v,pickup_lat:lat,pickup_lng:lng,pickup_address:`نقطة على الخريطة (${lat.toFixed(5)}, ${lng.toFixed(5)})`}));
-    else setRideForm(v=>({...v,destination_lat:lat,destination_lng:lng,destination_address:`نقطة على الخريطة (${lat.toFixed(5)}, ${lng.toFixed(5)})`}));
-    setRideQuote(null);
-  }
-  function locatePickup(){
-    if(!navigator.geolocation){say("المتصفح لا يدعم تحديد الموقع");return;}
-    setBusy(true);navigator.geolocation.getCurrentPosition(pos=>{setRideForm(v=>({...v,pickup_lat:pos.coords.latitude,pickup_lng:pos.coords.longitude,pickup_address:"موقعي الحالي"}));setBusy(false);say("تم تحديد نقطة الركوب")},e=>{setBusy(false);say("تعذر تحديد موقعك: "+e.message)},{enableHighAccuracy:true,timeout:15000});
-  }
   async function quoteRide(e){
-    e.preventDefault();if(!session){setTab("account");say("سجّل الدخول أولًا لطلب مواصلة");return;}
-    if(rideForm.pickup_lat==null||rideForm.pickup_lng==null){say("حدد نقطة الركوب على الخريطة");return;}
-    if(rideForm.destination_lat==null||rideForm.destination_lng==null){say("حدد مكان النزول على الخريطة");return;}
+    e.preventDefault();
+    if(!session){setTab("account");say("سجّل الدخول أولًا لطلب مواصلة");return;}
+    if(!rideForm.pickup_zone_id || !rideForm.destination_zone_id){say("اختر منطقة الركوب ومنطقة الوصول");return;}
     setBusy(true);setRideQuote(null);
+    const pickup = zones.find(z=>z.id===rideForm.pickup_zone_id);
+    const destination = zones.find(z=>z.id===rideForm.destination_zone_id);
     try{
-      const {data,error}=await supabase.functions.invoke("route-fare",{body:{...rideForm}});
+      const {data,error}=await supabase.functions.invoke("route-fare",{body:{
+        vehicle_type:rideForm.vehicle_type,
+        pickup_zone_id:rideForm.pickup_zone_id,
+        destination_zone_id:rideForm.destination_zone_id,
+        pickup_address:pickup?.name || "",
+        destination_address:destination?.name || ""
+      }});
       if(error)throw error; if(data?.error)throw new Error(data.error);
-      setRideQuote(data);loadMyRides();say("تم حساب أجرة الطريق وإنشاء طلبك، وسيظهر للمندوبين المتاحين");
-    }catch(err){say(err.message||"تعذر حساب الأجرة");}finally{setBusy(false);}
+      setRideQuote(data);loadMyRides();say("تم إنشاء طلب المواصلة بالسعر الثابت");
+    }catch(err){say(err.message||"تعذر إنشاء طلب المواصلة");}finally{setBusy(false);}
   }
-  async function saveRidePricing(e){
-    e.preventDefault();const vals=Object.fromEntries(Object.entries(ridePricing).map(([k,v])=>[k,Number(v)]));
-    if(Object.values(vals).some(v=>!Number.isFinite(v)||v<=0)){say("أدخل أسعارًا وحدودًا دنيا أكبر من صفر");return;}
-    const {error}=await supabase.from("ride_pricing").update({...vals,updated_at:new Date().toISOString()}).eq("id",true);
-    if(error)say(error.message);else say("تم حفظ أسعار المواصلات");
-  }
-
   async function loadAllOrders() {
     const {data,error} = await supabase.from("orders").select("*, order_items(*)").order("created_at",{ascending:false});
     if (!error) setOrders(data || []);
@@ -321,12 +343,16 @@ export default function App() {
       setBusy(false); say("تم تحديد موقع التوصيل");
     },err=>{setBusy(false);say("تعذر تحديد الموقع: "+err.message);},{enableHighAccuracy:true,timeout:15000});
   }
+  const selectedDeliveryRate = zoneRates.find(r=>r.is_active && r.service_type==="delivery" && r.to_zone_id===checkout.delivery_zone_id && !r.from_zone_id);
+  const deliveryFee = selectedDeliveryRate ? Number(selectedDeliveryRate.fixed_price) : null;
+
   async function placeOrder(e) {
     e.preventDefault();
     if (!session) { setTab("account"); say("سجّل الدخول لإتمام الطلب"); return; }
     if (!cart.length) return;
+    if (!checkout.delivery_zone_id || deliveryFee === null) { say("اختر منطقة توصيل لها سعر محدد من الإدارة"); return; }
     setBusy(true);
-    const {data,error} = await supabase.rpc("place_order_with_location",{p_store_id:cart[0].store_id,p_items:cart.map(x=>({product_id:x.id,quantity:x.quantity})),p_phone:checkout.phone,p_address:checkout.address,p_notes:checkout.notes,p_lat:checkout.lat,p_lng:checkout.lng,p_payment_method:checkout.payment_method});
+    const {data,error} = await supabase.rpc("place_order_with_zone",{p_store_id:cart[0].store_id,p_items:cart.map(x=>({product_id:x.id,quantity:x.quantity})),p_phone:checkout.phone,p_address:checkout.address,p_notes:checkout.notes,p_lat:checkout.lat,p_lng:checkout.lng,p_payment_method:checkout.payment_method,p_delivery_zone_id:checkout.delivery_zone_id});
     setBusy(false);
     if (error) say(error.message);
     else { setCart([]); setTab("myorders"); say("تم إرسال طلبك بنجاح"); }
@@ -393,27 +419,39 @@ export default function App() {
 
       {tab==="dashboard" && <section><PanelTitle title="لوحة صاحب المحل" sub="إدارة منتجاتك ومتابعة الطلبات"/>{!session ? <Empty title="سجّل الدخول أولًا"/> : <OwnerDashboard stores={stores.filter(s=>s.owner_id===session.user.id)} allProducts={products} selectedStore={selectedStore} setSelectedStore={setSelectedStore} productForm={productForm} setProductForm={setProductForm} addProduct={addProduct} toggleProduct={toggleProduct} orders={orders} changeOrderStatus={changeOrderStatus} reload={loadOwnerOrders} uploadImage={(file,folder,setter,field)=>handleImageUpload(file,folder,setter,field)}/>}</section>}
 
-      {tab==="rides" && <section className="narrow"><PanelTitle title="اطلب مواصلة" sub="حدد الركوب والنزول على الخريطة واعرف الأجرة قبل تأكيد المشوار"/>
+      {tab==="rides" && <section className="narrow"><PanelTitle title="اطلب مواصلة" sub="اختار منطقة الركوب والوصول واعرف السعر الثابت قبل إرسال الطلب"/>
         <form className="form-card" onSubmit={quoteRide}><Field label="نوع المواصلات"><select value={rideForm.vehicle_type} onChange={e=>{setRideForm({...rideForm,vehicle_type:e.target.value});setRideQuote(null)}}><option value="tuk_tuk">توك توك</option><option value="motorcycle">موتوسيكل</option></select></Field>
-        <div className="ride-mode-buttons"><button type="button" className={ridePickMode==="pickup"?"primary":"secondary"} onClick={()=>setRidePickMode("pickup")}>🚩 اختار مكان الركوب</button><button type="button" className={ridePickMode==="destination"?"primary":"secondary"} onClick={()=>setRidePickMode("destination")}>🏁 اختار مكان النزول</button></div>
-        <RideMap pickup={rideForm.pickup_lat!=null?[rideForm.pickup_lat,rideForm.pickup_lng]:null} destination={rideForm.destination_lat!=null?[rideForm.destination_lat,rideForm.destination_lng]:null} mode={ridePickMode} onPick={pickRidePoint}/>
-        <button type="button" className="secondary" onClick={locatePickup}><MapPin size={16}/> تحديد الركوب من موقعي الحالي GPS</button>
-        <p className="hint">الركوب: {rideForm.pickup_lat==null?"لم يحدد بعد":"تم تحديده ✓"} — النزول: {rideForm.destination_lat==null?"لم يحدد بعد":"تم تحديده ✓"}</p>
-        <button className="primary full" disabled={busy}>{busy?"جارٍ حساب الطريق...":"احسب السعر وأرسل طلب المواصلة"}</button>
-        </form>{rideQuote&&<div className="form-card ride-quote"><h3>تفاصيل المشوار</h3><p>المسافة الفعلية على الطريق: <b>{rideQuote.distance_km} كم</b></p><p>الأجرة: <b>{money(rideQuote.fare)}</b></p><p className="hint">تم إرسال طلبك للمندوبين المتاحين. سيظهر لك اسم المندوب بعد قبوله.</p></div>}
-        <div className="admin-block"><h3>مشاويري</h3>{myRides.length?myRides.map(r=><div className="admin-store" key={r.id}><div><b>{r.vehicle_type==="tuk_tuk"?"توك توك":"موتوسيكل"} — {money(r.fare)}</b><small>{r.pickup_address} ← {r.destination_address} • {r.route_distance_km} كم</small><span className="status">{({new:"بانتظار مندوب",accepted:"قبله المندوب",on_the_way:"المندوب في الطريق",completed:"اكتمل المشوار",cancelled:"ملغي"})[r.status]||r.status}</span>{r.courier_id&&<LiveCourierMap courierId={r.courier_id}/>}</div></div>):<Empty title="لا توجد مشاوير بعد"/>}</div>
+        <Field label="منطقة الركوب"><select required value={rideForm.pickup_zone_id} onChange={e=>{setRideForm(v=>({...v,pickup_zone_id:e.target.value}));setRideQuote(null)}}><option value="">اختر منطقة الركوب</option>{zones.map(z=><option key={z.id} value={z.id}>{z.name}</option>)}</select></Field>
+        <Field label="منطقة الوصول"><select required value={rideForm.destination_zone_id} onChange={e=>{setRideForm(v=>({...v,destination_zone_id:e.target.value}));setRideQuote(null)}}><option value="">اختر منطقة الوصول</option>{zones.map(z=><option key={z.id} value={z.id}>{z.name}</option>)}</select></Field>
+        <p className="hint">السعر ثابت حسب المنطقة ونوع المركبة، ولا يحتاج GPS أو حساب مسافة.</p>
+        <button className="primary full" disabled={busy||!zones.length}>{busy?"جارٍ إرسال الطلب...":"اعرض السعر وأرسل طلب المواصلة"}</button>
+        </form>{rideQuote&&<div className="form-card ride-quote"><h3>تفاصيل المشوار</h3><p>الأجرة الثابتة: <b>{money(rideQuote.fare)}</b></p><p className="hint">تم إرسال طلبك للمندوبين المتاحين.</p></div>}
+        <div className="admin-block"><h3>مشاويري</h3>{myRides.length?myRides.map(r=><div className="admin-store" key={r.id}><div><b>{r.vehicle_type==="tuk_tuk"?"توك توك":"موتوسيكل"} — {money(r.fare)}</b><small>{r.pickup_address} ← {r.destination_address}{Number(r.route_distance_km)>0?` • ${r.route_distance_km} كم`:""}</small><span className="status">{({new:"بانتظار مندوب",accepted:"قبله المندوب",on_the_way:"المندوب في الطريق",completed:"اكتمل المشوار",cancelled:"ملغي"})[r.status]||r.status}</span>{r.courier_id&&<LiveCourierMap courierId={r.courier_id}/>}</div></div>):<Empty title="لا توجد مشاوير بعد"/>}</div>
       </section>}
 
-      {tab==="cart" && <section className="narrow"><PanelTitle title="سلة المشتريات" sub="راجع طلبك قبل التأكيد"/>{cart.length===0?<Empty icon="🛍️" title="السلة فاضية" text="اختار منتجات من المحلات وارجع هنا." action={()=>setTab("home")} actionText="تصفح المحلات"/>:<><div className="cart-list">{cart.map(x=><div className="cart-row" key={x.id}><div><b>{x.name}</b><small>{money(x.price)} / {x.unit}</small></div><div className="qty"><button onClick={()=>updateQty(x.id,-1)}>−</button><b>{x.quantity}</b><button onClick={()=>updateQty(x.id,1)}>+</button></div><strong>{money(x.price*x.quantity)}</strong></div>)}</div><div className="total-line"><span>الإجمالي</span><b>{money(cartTotal)}</b></div><form className="form-card" onSubmit={placeOrder}><h3>بيانات التوصيل</h3><Field label="رقم الهاتف"><input required value={checkout.phone} onChange={e=>setCheckout({...checkout,phone:e.target.value})}/></Field><Field label="عنوان التوصيل بالتفصيل"><textarea required value={checkout.address} onChange={e=>setCheckout({...checkout,address:e.target.value})}/></Field><button type="button" className="secondary" onClick={getCheckoutLocation}> <MapPin size={16}/> تحديد موقعي على الخريطة</button>{checkout.lat&&checkout.lng&&<p className="hint">تم تحديد موقع التوصيل بنجاح ✓</p>}<Field label="طريقة الدفع"><select value={checkout.payment_method} onChange={e=>setCheckout({...checkout,payment_method:e.target.value})}><option value="cash">الدفع نقدًا عند الاستلام</option><option value="vodafone_cash">فودافون كاش (تحويل يدوي)</option><option value="etisalat_cash">اتصالات كاش (تحويل يدوي)</option><option value="instapay">إنستاباي (تحويل يدوي)</option></select></Field><p className="hint">الدفع بالمحافظ أو إنستاباي تحويل يدوي؛ تأكد من بيانات الدفع مع المحل قبل التحويل. الدفع الإلكتروني الآلي غير مربوط حاليًا.</p><Field label="ملاحظات (اختياري)"><textarea value={checkout.notes} onChange={e=>setCheckout({...checkout,notes:e.target.value})}/></Field><button className="primary full" disabled={busy}>{busy?"جارٍ إرسال الطلب...":"تأكيد الطلب"}</button><p className="hint">الطلب الواحد حاليًا من محل واحد فقط. رسوم التوصيل تُحدد بالتنسيق مع المحل.</p></form></>}</section>}
+      {tab==="cart" && <section className="narrow"><PanelTitle title="سلة المشتريات" sub="راجع طلبك قبل التأكيد"/>{cart.length===0?<Empty icon="🛍️" title="السلة فاضية" text="اختار منتجات من المحلات وارجع هنا." action={()=>setTab("home")} actionText="تصفح المحلات"/>:<><div className="cart-list">{cart.map(x=><div className="cart-row" key={x.id}><div><b>{x.name}</b><small>{money(x.price)} / {x.unit}</small></div><div className="qty"><button onClick={()=>updateQty(x.id,-1)}>−</button><b>{x.quantity}</b><button onClick={()=>updateQty(x.id,1)}>+</button></div><strong>{money(x.price*x.quantity)}</strong></div>)}</div><div className="total-line"><span>إجمالي المنتجات</span><b>{money(cartTotal)}</b></div><form className="form-card" onSubmit={placeOrder}><h3>بيانات التوصيل</h3><Field label="رقم الهاتف"><input required value={checkout.phone} onChange={e=>setCheckout({...checkout,phone:e.target.value})}/></Field><Field label="عنوان التوصيل بالتفصيل"><textarea required value={checkout.address} onChange={e=>setCheckout({...checkout,address:e.target.value})}/></Field><Field label="منطقة التوصيل"><select required value={checkout.delivery_zone_id} onChange={e=>setCheckout({...checkout,delivery_zone_id:e.target.value})}><option value="">اختر منطقتك أو قريتك</option>{zones.map(z=><option key={z.id} value={z.id}>{z.name}</option>)}</select></Field>{checkout.delivery_zone_id&&<><p className="hint">رسوم التوصيل: <b>{deliveryFee===null?"السعر غير محدد من الإدارة":money(deliveryFee)}</b></p>{deliveryFee!==null&&<div className="total-line"><span>الإجمالي شامل التوصيل</span><b>{money(cartTotal+deliveryFee)}</b></div>}</>}<button type="button" className="secondary" onClick={getCheckoutLocation}> <MapPin size={16}/> تحديد موقعي على الخريطة</button>{checkout.lat&&checkout.lng&&<p className="hint">تم تحديد موقع التوصيل بنجاح ✓</p>}<Field label="طريقة الدفع"><select value={checkout.payment_method} onChange={e=>setCheckout({...checkout,payment_method:e.target.value})}><option value="cash">الدفع نقدًا عند الاستلام</option><option value="vodafone_cash">فودافون كاش (تحويل يدوي)</option><option value="etisalat_cash">اتصالات كاش (تحويل يدوي)</option><option value="instapay">إنستاباي (تحويل يدوي)</option></select></Field><p className="hint">الدفع بالمحافظ أو إنستاباي تحويل يدوي؛ تأكد من بيانات الدفع مع المحل قبل التحويل. الدفع الإلكتروني الآلي غير مربوط حاليًا.</p><Field label="ملاحظات (اختياري)"><textarea value={checkout.notes} onChange={e=>setCheckout({...checkout,notes:e.target.value})}/></Field><button className="primary full" disabled={busy||!checkout.delivery_zone_id||deliveryFee===null}>{busy?"جارٍ إرسال الطلب...":"تأكيد الطلب"}</button><p className="hint">الطلب الواحد حاليًا من محل واحد فقط. رسوم التوصيل ثابتة حسب المنطقة وتحددها الإدارة، وتظهر منفصلة عن إجمالي المنتجات.</p></form></>}</section>}
 
       {tab==="myorders" && <section><PanelTitle title="طلباتي" sub="تابع حالة الطلبات التي أرسلتها"/><OrdersList orders={orders.filter(o=>o.customer_id===session?.user?.id)} changeOrderStatus={changeOrderStatus} owner={false} tracking/></section>}
       {tab==="courier" && <section><PanelTitle title={profile?.role==="courier"?"طلبات التوصيل":"انضم كمندوب"} sub={profile?.role==="courier"?"استقبل الطلبات المعيّنة لك وشارك موقعك أثناء التوصيل":"قدّم طلب انضمام، وستراجع الإدارة بياناتك قبل تفعيل الحساب"}/>
         {profile?.role==="courier" ? <><CourierLocationPanel orders={orders.filter(o=>o.courier_id===session?.user?.id)} rides={courierRides.filter(r=>r.courier_id===session?.user?.id)} /><OrdersList orders={orders.filter(o=>o.courier_id===session?.user?.id)} changeOrderStatus={changeOrderStatus} owner={true}/>
-        <div className="admin-block"><h3>طلبات المواصلة المتاحة والمُسندة</h3>{courierRides.length?courierRides.map(r=><article className="order-card ride-order" key={r.id}><b>{r.vehicle_type==="tuk_tuk"?"توك توك":"موتوسيكل"} — {money(r.fare)}</b><p>🚩 {r.pickup_address}</p><p>🏁 {r.destination_address}</p><p>المسافة: {r.route_distance_km} كم</p><span className="status">{({new:"طلب جديد",accepted:"تم القبول",on_the_way:"في الطريق",completed:"مكتمل",cancelled:"ملغي"})[r.status]||r.status}</span>{r.status==="new"&&!r.courier_id&&<button className="primary full" onClick={()=>acceptRide(r.id)}>قبول المشوار</button>}{r.courier_id===session?.user?.id&&r.status==="accepted"&&<button className="primary full" onClick={()=>updateRideStatus(r.id,"on_the_way")}>بدء المشوار</button>}{r.courier_id===session?.user?.id&&r.status==="on_the_way"&&<button className="primary full" onClick={()=>updateRideStatus(r.id,"completed")}>إنهاء المشوار</button>}</article>):<Empty title="لا توجد طلبات مواصلة متاحة"/>}</div></> :
+        <div className="admin-block"><h3>طلبات المواصلة المتاحة والمُسندة</h3>{courierRides.length?courierRides.map(r=><article className="order-card ride-order" key={r.id}><b>{r.vehicle_type==="tuk_tuk"?"توك توك":"موتوسيكل"} — {money(r.fare)}</b><p>🚩 {r.pickup_address}</p><p>🏁 {r.destination_address}</p>{Number(r.route_distance_km)>0&&<p>المسافة: {r.route_distance_km} كم</p>}<span className="status">{({new:"طلب جديد",accepted:"تم القبول",on_the_way:"في الطريق",completed:"مكتمل",cancelled:"ملغي"})[r.status]||r.status}</span>{r.status==="new"&&!r.courier_id&&<button className="primary full" onClick={()=>acceptRide(r.id)}>قبول المشوار</button>}{r.courier_id===session?.user?.id&&r.status==="accepted"&&<button className="primary full" onClick={()=>updateRideStatus(r.id,"on_the_way")}>بدء المشوار</button>}{r.courier_id===session?.user?.id&&r.status==="on_the_way"&&<button className="primary full" onClick={()=>updateRideStatus(r.id,"completed")}>إنهاء المشوار</button>}</article>):<Empty title="لا توجد طلبات مواصلة متاحة"/>}</div></> :
         profile?.role==="customer" ? <form className="form-card narrow" onSubmit={applyCourier}><Field label="رقم الهاتف"><input required value={courierForm.phone} onChange={e=>setCourierForm({...courierForm,phone:e.target.value})}/></Field><Field label="وسيلة التوصيل"><select value={courierForm.vehicle} onChange={e=>setCourierForm({...courierForm,vehicle:e.target.value})}><option>دراجة</option><option>سيارة</option><option>مشاة</option></select></Field><button className="primary full">إرسال طلب الانضمام</button></form> : <div className="hint-box">هذا الحساب مخصص لدور آخر. استخدم حساب عميل للتقديم كمندوب.</div>}
       </section>}
 
-      {tab==="admin" && <section><PanelTitle title="لوحة إدارة المنصة" sub="مراجعة المحلات ومتابعة الطلبات"/><div className="admin-block"><h3>طلبات تسجيل المحلات</h3>{adminStores.length?adminStores.map(s=><div className="admin-store" key={s.id}><div><b>{s.name}</b><small>{s.category} • {s.address} • {s.phone}</small><span className={`status ${s.status}`}>{s.status==="pending"?"قيد المراجعة":s.status==="approved"?"معتمد":"مرفوض"}</span></div>{s.status==="pending"&&<div className="actions"><button className="approve" onClick={()=>reviewStore(s.id,"approved")}><Check size={16}/> موافقة</button><button className="reject" onClick={()=>reviewStore(s.id,"rejected")}><X size={16}/> رفض</button></div>}</div>):<Empty title="لا توجد محلات مسجلة"/>}</div><div className="admin-block"><h3>طلبات انضمام المندوبين</h3>{courierApps.length?courierApps.map(a=><div className="admin-store" key={a.id}><div><b>{a.user_id}</b><small>{a.phone} • {a.vehicle}</small><span className={`status ${a.status}`}>{a.status==="pending"?"قيد المراجعة":a.status==="approved"?"معتمد":"مرفوض"}</span></div>{a.status==="pending"&&<div className="actions"><button className="approve" onClick={()=>reviewCourier(a.id,"approved")}><Check size={16}/> اعتماد</button><button className="reject" onClick={()=>reviewCourier(a.id,"rejected")}><X size={16}/> رفض</button></div>}</div>):<Empty title="لا توجد طلبات مندوبين"/>}</div><div className="admin-block"><h3>تسعير خدمة المواصلات</h3><form className="form-card" onSubmit={saveRidePricing}><p className="hint">الإدارة وحدها تحدد سعر الكيلومتر والحد الأدنى، والسائق لا يستطيع تعديلهما.</p><Field label="سعر الكيلومتر — توك توك (جنيه)"><input type="number" min="0.01" step="0.01" required value={ridePricing.tuk_tuk_per_km} onChange={e=>setRidePricing({...ridePricing,tuk_tuk_per_km:e.target.value})}/></Field><Field label="الحد الأدنى — توك توك (جنيه)"><input type="number" min="0.01" step="0.01" required value={ridePricing.tuk_tuk_minimum} onChange={e=>setRidePricing({...ridePricing,tuk_tuk_minimum:e.target.value})}/></Field><Field label="سعر الكيلومتر — موتوسيكل (جنيه)"><input type="number" min="0.01" step="0.01" required value={ridePricing.motorcycle_per_km} onChange={e=>setRidePricing({...ridePricing,motorcycle_per_km:e.target.value})}/></Field><Field label="الحد الأدنى — موتوسيكل (جنيه)"><input type="number" min="0.01" step="0.01" required value={ridePricing.motorcycle_minimum} onChange={e=>setRidePricing({...ridePricing,motorcycle_minimum:e.target.value})}/></Field><button className="primary">حفظ أسعار المواصلات</button></form></div><div className="admin-block"><h3>كل الطلبات</h3><OrdersList orders={orders} changeOrderStatus={changeOrderStatus} owner={true} courierOptions={couriers} assignCourier={assignCourier}/></div></section>}
+      {tab==="admin" && <section><PanelTitle title="لوحة إدارة المنصة" sub="مراجعة المحلات ومتابعة الطلبات"/><div className="admin-block"><h3>طلبات تسجيل المحلات</h3>{adminStores.length?adminStores.map(s=><div className="admin-store" key={s.id}><div><b>{s.name}</b><small>{s.category} • {s.address} • {s.phone}</small><span className={`status ${s.status}`}>{s.status==="pending"?"قيد المراجعة":s.status==="approved"?"معتمد":"مرفوض"}</span></div>{s.status==="pending"&&<div className="actions"><button className="approve" onClick={()=>reviewStore(s.id,"approved")}><Check size={16}/> موافقة</button><button className="reject" onClick={()=>reviewStore(s.id,"rejected")}><X size={16}/> رفض</button></div>}</div>):<Empty title="لا توجد محلات مسجلة"/>}</div><div className="admin-block"><h3>طلبات انضمام المندوبين</h3>{courierApps.length?courierApps.map(a=><div className="admin-store" key={a.id}><div><b>{a.user_id}</b><small>{a.phone} • {a.vehicle}</small><span className={`status ${a.status}`}>{a.status==="pending"?"قيد المراجعة":a.status==="approved"?"معتمد":"مرفوض"}</span></div>{a.status==="pending"&&<div className="actions"><button className="approve" onClick={()=>reviewCourier(a.id,"approved")}><Check size={16}/> اعتماد</button><button className="reject" onClick={()=>reviewCourier(a.id,"rejected")}><X size={16}/> رفض</button></div>}</div>):<Empty title="لا توجد طلبات مندوبين"/>}</div><div className="admin-block"><h3>إدارة المناطق والتسعير الثابت</h3>
+<form className="form-card" onSubmit={addZone}><h4>إضافة منطقة أو قرية</h4>
+<Field label="اسم المنطقة أو القرية"><input required value={newZone.name} onChange={e=>setNewZone({...newZone,name:e.target.value})} placeholder="مثال: اسم القرية"/></Field>
+<Field label="نوع المنطقة"><select value={newZone.zone_kind} onChange={e=>setNewZone({...newZone,zone_kind:e.target.value})}><option value="city">مدينة</option><option value="village">قرية</option><option value="neighborhood">حي داخل المدينة</option></select></Field>
+<button className="primary">إضافة المنطقة</button></form>
+<div className="admin-store"><b>المناطق المضافة ({zones.length})</b><small>{zones.map(z=>z.name).join(" • ")||"لم تتم إضافة مناطق بعد"}</small></div>
+<form className="form-card" onSubmit={saveZoneRate}><h4>إضافة أو تعديل سعر ثابت</h4>
+<Field label="نوع الخدمة"><select value={rateForm.service_type} onChange={e=>setRateForm(v=>({...v,service_type:e.target.value,from_zone_id:"",to_zone_id:"",fixed_price:""}))}><option value="delivery">توصيل المنتجات</option><option value="tuk_tuk">مواصلة توك توك</option><option value="motorcycle">مواصلة موتوسيكل</option></select></Field>
+{rateForm.service_type!=="delivery"&&<Field label="منطقة الركوب"><select required value={rateForm.from_zone_id} onChange={e=>setRateForm({...rateForm,from_zone_id:e.target.value})}><option value="">اختر منطقة الركوب</option>{zones.map(z=><option key={z.id} value={z.id}>{z.name}</option>)}</select></Field>}
+<Field label={rateForm.service_type==="delivery"?"منطقة العميل / التوصيل":"منطقة الوصول"}><select required value={rateForm.to_zone_id} onChange={e=>setRateForm({...rateForm,to_zone_id:e.target.value})}><option value="">اختر المنطقة</option>{zones.map(z=><option key={z.id} value={z.id}>{z.name}</option>)}</select></Field>
+<Field label="السعر الثابت بالجنيه"><input required type="number" min="0" step="0.5" value={rateForm.fixed_price} onChange={e=>setRateForm({...rateForm,fixed_price:e.target.value})}/></Field>
+<button className="primary">حفظ السعر</button></form>
+<div className="admin-block"><h4>الأسعار المسجلة</h4>{zoneRates.length?zoneRates.map(r=><div className="admin-store" key={r.id}><div><b>{r.service_type==="delivery"?"توصيل منتجات":r.service_type==="tuk_tuk"?"توك توك":"موتوسيكل"} — {money(r.fixed_price)}</b><small>{r.from_zone_id?(zones.find(z=>z.id===r.from_zone_id)?.name||"منطقة الركوب")+" ← ":""}{zones.find(z=>z.id===r.to_zone_id)?.name||"منطقة الوصول"} • {r.is_active?"مفعّل":"موقوف"}</small></div>{r.is_active&&<button className="reject" onClick={()=>deleteZoneRate(r.id)}>إيقاف</button>}</div>):<Empty title="لم تضف أسعارًا بعد"/>}</div>
+</div><div className="admin-block"><h3>كل الطلبات</h3><OrdersList orders={orders} changeOrderStatus={changeOrderStatus} owner={true} courierOptions={couriers} assignCourier={assignCourier}/></div></section>}
 
       <footer><b>دليفري بني مزار</b><span>من محلات بلدك لحد باب بيتك</span><small>© {new Date().getFullYear()} جميع الحقوق محفوظة</small></footer>
     </main>
@@ -471,4 +509,4 @@ function OwnerDashboard({stores,allProducts,selectedStore,setSelectedStore,produ
   const products=allProducts.filter(p=>p.store_id===active?.id);
   return <div>{!mine.length?<Empty icon="🏪" title="لم تسجل محلًا بعد" text="سجل محلك أولًا وانتظر موافقة الإدارة."/>:<><div className="store-switch"><label>اختار المحل</label><select value={active?.id||""} onChange={e=>setSelectedStore(mine.find(s=>s.id===e.target.value))}>{mine.map(s=><option value={s.id} key={s.id}>{s.name} — {s.status==="approved"?"معتمد":s.status==="pending"?"قيد المراجعة":"مرفوض"}</option>)}</select></div>{active?.status!=="approved"&&<div className="hint-box">حالة المحل: {active?.status==="pending"?"قيد المراجعة من الإدارة":"مرفوض — تواصل مع الإدارة"}. لن يظهر للعملاء قبل الموافقة.</div>}<div className="owner-columns"><form className="form-card" onSubmit={addProduct}><h3><Plus size={18}/> إضافة منتج</h3><Field label="اسم المنتج"><input required value={productForm.name} onChange={e=>setProductForm({...productForm,name:e.target.value})}/></Field><Field label="سعر المنتج الأصلي بالمحل (قبل إضافة نسبتك 10%)"><input type="number" min="0.01" step="0.01" required value={productForm.price} onChange={e=>setProductForm({...productForm,price:e.target.value})}/></Field><Field label="الوحدة"><input required value={productForm.unit} onChange={e=>setProductForm({...productForm,unit:e.target.value})}/></Field><Field label="رفع صورة المنتج من الموبايل (اختياري)"><input type="file" accept="image/*" onChange={e=>uploadImage(e.target.files?.[0],"products",setProductForm,"image_url")}/></Field>{productForm.image_url&&<img className="upload-preview" src={productForm.image_url} alt="معاينة صورة المنتج"/>}<Field label="وصف المنتج"><textarea value={productForm.description} onChange={e=>setProductForm({...productForm,description:e.target.value})}/></Field><button className="primary full">حفظ المنتج</button></form><div className="form-card"><h3><Package size={18}/> منتجات المحل ({products.length})</h3>{products.map(p=><div className="manage-product" key={p.id}><div><b>{p.name}</b><small>الأصلي: {money(p.original_price ?? p.price)} • سعر العميل: {money(p.price)} / {p.unit}</small></div><button className={p.is_active?"toggle on":"toggle"} onClick={()=>toggleProduct(p)}>{p.is_active?"ظاهر":"مخفي"}</button></div>)}</div></div><div className="admin-block"><h3><ClipboardList size={18}/> الطلبات الواردة</h3><OrdersList orders={orders.filter(o=>o.store_id===active?.id)} changeOrderStatus={changeOrderStatus} owner={true}/></div></>}</div>
 }
-function OrdersList({orders,changeOrderStatus,owner,tracking=false,courierOptions=[],assignCourier}){return orders.length?<div className="orders">{orders.map(o=><article className="order-card" key={o.id}><div className="order-top"><div><b>طلب #{String(o.id).slice(0,8)}</b><small>{new Date(o.created_at).toLocaleString("ar-EG")}</small></div><span className={`status ${o.status}`}>{statusLabels[o.status]||o.status}</span></div><p>📍 {o.delivery_address} • ☎ {o.phone}</p>{o.payment_method&&<p>💳 طريقة الدفع: {({cash:"نقدًا عند الاستلام",vodafone_cash:"فودافون كاش",etisalat_cash:"اتصالات كاش",instapay:"إنستاباي"})[o.payment_method]||o.payment_method}</p>}{o.delivery_lat&&o.delivery_lng&&<a className="map-link" href={`https://www.google.com/maps?q=${o.delivery_lat},${o.delivery_lng}`} target="_blank" rel="noreferrer">افتح موقع العميل على الخريطة ←</a>}{o.order_items?.map(i=><div className="order-item" key={i.id}><span>{i.product_name} × {i.quantity}</span><b>{money(i.unit_price*i.quantity)}</b></div>)}<div className="total-line"><span>الإجمالي</span><b>{money(o.total)}</b></div>{(tracking||courierOptions.length>0)&&o.courier_id&&<LiveCourierMap courierId={o.courier_id}/ >}{courierOptions.length>0&&<div className="status-change"><label>تعيين مندوب</label><select value={o.courier_id||""} onChange={e=>assignCourier(o.id,e.target.value)}><option value="">بدون مندوب</option>{courierOptions.map(c=><option value={c.id} key={c.id}>{c.full_name||c.phone||c.id.slice(0,8)}</option>)}</select></div>}{owner&&<div className="status-change"><label>تحديث الحالة</label><select value={o.status} onChange={e=>changeOrderStatus(o.id,e.target.value)}>{[o.status,...statusOptions.filter(x=>x!==o.status)].map(x=><option value={x} key={x}>{statusLabels[x]}</option>)}</select></div>}</article>)}</div>:<Empty title="لا توجد طلبات حتى الآن"/>}
+function OrdersList({orders,changeOrderStatus,owner,tracking=false,courierOptions=[],assignCourier}){return orders.length?<div className="orders">{orders.map(o=><article className="order-card" key={o.id}><div className="order-top"><div><b>طلب #{String(o.id).slice(0,8)}</b><small>{new Date(o.created_at).toLocaleString("ar-EG")}</small></div><span className={`status ${o.status}`}>{statusLabels[o.status]||o.status}</span></div><p>📍 {o.delivery_address} • ☎ {o.phone}</p>{o.payment_method&&<p>💳 طريقة الدفع: {({cash:"نقدًا عند الاستلام",vodafone_cash:"فودافون كاش",etisalat_cash:"اتصالات كاش",instapay:"إنستاباي"})[o.payment_method]||o.payment_method}</p>}{o.delivery_lat&&o.delivery_lng&&<a className="map-link" href={`https://www.google.com/maps?q=${o.delivery_lat},${o.delivery_lng}`} target="_blank" rel="noreferrer">افتح موقع العميل على الخريطة ←</a>}{o.order_items?.map(i=><div className="order-item" key={i.id}><span>{i.product_name} × {i.quantity}</span><b>{money(i.unit_price*i.quantity)}</b></div>)}<div className="total-line"><span>إجمالي المنتجات</span><b>{money(o.total)}</b></div>{o.delivery_fee!=null&&<div className="total-line"><span>رسوم التوصيل</span><b>{money(o.delivery_fee)}</b></div>}{(tracking||courierOptions.length>0)&&o.courier_id&&<LiveCourierMap courierId={o.courier_id}/ >}{courierOptions.length>0&&<div className="status-change"><label>تعيين مندوب</label><select value={o.courier_id||""} onChange={e=>assignCourier(o.id,e.target.value)}><option value="">بدون مندوب</option>{courierOptions.map(c=><option value={c.id} key={c.id}>{c.full_name||c.phone||c.id.slice(0,8)}</option>)}</select></div>}{owner&&<div className="status-change"><label>تحديث الحالة</label><select value={o.status} onChange={e=>changeOrderStatus(o.id,e.target.value)}>{[o.status,...statusOptions.filter(x=>x!==o.status)].map(x=><option value={x} key={x}>{statusLabels[x]}</option>)}</select></div>}</article>)}</div>:<Empty title="لا توجد طلبات حتى الآن"/>}
