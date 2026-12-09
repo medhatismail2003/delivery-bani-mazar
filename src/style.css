@@ -25,3 +25,28 @@
 @media(max-width:560px){ .role-picker{grid-template-columns:1fr;gap:9px}.role-card{min-height:0;display:grid;grid-template-columns:42px 1fr;grid-template-rows:auto auto;text-align:right;align-items:center;padding:12px}.role-card span{grid-row:1/3}.role-card small{grid-column:2} }
 .upload-preview{display:block;max-width:150px;max-height:130px;object-fit:contain;border-radius:12px;border:1px solid #e3ece8;margin:8px 0 14px;background:#f8fbf9;padding:4px}
 .store-cover img{width:100%;height:100%;object-fit:cover;border-radius:inherit}
+
+/* خريطة اختيار الركوب والنزول */
+.ride-map-wrap{margin:12px 0 16px;border:1px solid #dce9e4;border-radius:14px;overflow:hidden;background:#f8fbfa}
+.ride-map-help{padding:10px 12px;font-size:11px;color:#49645d;background:#eef7f3}
+.ride-map{height:340px;width:100%;z-index:1}
+.ride-pin{background:transparent;border:0}
+.ride-pin span{display:grid;place-items:center;font-size:25px;filter:drop-shadow(0 2px 2px #0005)}
+.ride-map-legend{display:flex;justify-content:space-around;gap:8px;padding:9px;font-size:11px;color:#49645d}
+.ride-mode-buttons{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:8px 0 12px}
+.ride-mode-buttons button{padding:10px 8px;border-radius:9px;font-size:12px;font-weight:800}
+.ride-order{margin:10px 0;background:#fbfdfc}
+@media(max-width:560px){.ride-map{height:300px}.ride-mode-buttons button{font-size:10px}}
+
+/* تحسينات تحديث الصلاحيات والإشعارات والخريطة */
+.map-pick-actions{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
+.map-pick-actions button{flex:1;min-width:145px}
+.notification-card{padding:14px;border:1px solid var(--line);border-radius:14px;margin:10px 0;cursor:pointer;background:var(--card,#fff)}
+.notification-card.unread{border-color:var(--g,#0f766e);background:rgba(15,118,110,.06)}
+.notification-card p{margin:7px 0;color:var(--muted);line-height:1.7}
+.notification-card small{color:var(--muted);font-size:11px}
+.row-between{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.stats-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:10px;margin:14px 0}
+.stat-card{background:var(--card,#fff);border:1px solid var(--line);border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:6px;min-width:0}
+.stat-card b{font-size:19px;overflow-wrap:anywhere;color:var(--g,#0f766e)}
+.stat-card small{font-size:11px;color:var(--muted)}
